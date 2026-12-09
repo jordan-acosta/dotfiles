@@ -4,6 +4,7 @@ Extensions and agents for [pi](https://github.com/earendil-works/pi), laid out t
 
 | Path | What it is |
 | --- | --- |
+| `agent/AGENTS.md` | Global instructions loaded in every pi session, such as the PR description format. Claude Code imports it from `~/.claude/CLAUDE.md` with `@~/.pi/agent/AGENTS.md`. |
 | `agent/extensions/subagent/` | Subagent extension. Adds a `subagent` tool that runs agents in separate `pi` processes, each with its own context. Copied from pi's bundled example (`examples/extensions/subagent/` in pi 1.4.0), with a fix for subagents that never return; see [NOTES.md](agent/extensions/subagent/NOTES.md). |
 | `agent/agents/coder.md` | General-purpose implementation agent for the subagent tool, on `cursor/sonnet-5@300k` with low thinking. |
 
@@ -31,7 +32,7 @@ model: cursor/sonnet-5@300k:low
 System prompt.
 ```
 
-The `:low` suffix on `model` sets the thinking level; agent files have no separate thinking field. Pi rereads agent files on every call, so no reload is needed after editing one.
+The `:low` suffix on `model` sets the thinking level; agent files have no separate thinking field. Optional `tools` limits the subagent's tools, and an optional `env` map sets environment variables for its `pi` process (see `coder.md`). Pi rereads agent files on every call, so no reload is needed after editing one.
 
 ## Checking which model a subagent used
 

@@ -4,6 +4,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { CONFIG_DIR_NAME, getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
 
 export type AgentScope = "user" | "project" | "both";
@@ -13,6 +14,9 @@ export interface AgentConfig {
 	description: string;
 	tools?: string[];
 	model?: string;
+	thinking?: ThinkingLevel;
+	maxOutputBytes?: number;
+	env?: Record<string, string>;
 	systemPrompt: string;
 	source: "user" | "project";
 	filePath: string;
@@ -36,6 +40,9 @@ type AgentFrontmatter = {
 	description?: unknown;
 	tools?: unknown;
 	model?: unknown;
+	thinking?: unknown;
+	maxOutputBytes?: unknown;
+	env?: unknown;
 };
 
 /**
@@ -57,6 +64,34 @@ function parseToolList(value: unknown): string[] | undefined {
 		.map((t) => t.trim())
 		.filter(Boolean);
 	return tools.length > 0 ? tools : undefined;
+}
+
+const THINKING_LEVELS: readonly ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/**
+ * Normalize a frontmatter `thinking` value. Unknown levels yield nothing, so
+ * the agent falls back to the model's default instead of failing to launch.
+ */
+function parseThinking(value: unknown): ThinkingLevel | undefined {
+	return THINKING_LEVELS.find((level) => level === value);
+}
+
+function parsePositiveInt(value: unknown): number | undefined {
+	return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : undefined;
+}
+
+/**
+ * Normalize a frontmatter `env` map to string values for the child process.
+ * Non-map values yield nothing, and non-scalar entries are dropped, for the
+ * same reason as `parseToolList`.
+ */
+function parseEnv(value: unknown): Record<string, string> | undefined {
+	if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+	const env: Record<string, string> = {};
+	for (const [key, v] of Object.entries(value)) {
+		if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") env[key] = String(v);
+	}
+	return Object.keys(env).length > 0 ? env : undefined;
 }
 
 function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig[] {
@@ -96,6 +131,9 @@ function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig
 			description: frontmatter.description,
 			tools: parseToolList(frontmatter.tools),
 			model: typeof frontmatter.model === "string" ? frontmatter.model : undefined,
+			thinking: parseThinking(frontmatter.thinking),
+			maxOutputBytes: parsePositiveInt(frontmatter.maxOutputBytes),
+			env: parseEnv(frontmatter.env),
 			systemPrompt: body,
 			source,
 			filePath,
@@ -125,9 +163,44 @@ function findNearestProjectAgentsDir(cwd: string): string | null {
 	}
 }
 
+type LocalAgentOverride = {
+	model?: unknown;
+	thinking?: unknown;
+	maxOutputBytes?: unknown;
+	env?: unknown;
+};
+
+function loadLocalOverrides(agentDir: string): Record<string, LocalAgentOverride> {
+	const overridePath = path.join(agentDir, "subagents.local.json");
+	if (!fs.existsSync(overridePath)) return {};
+
+	try {
+		const raw = JSON.parse(fs.readFileSync(overridePath, "utf-8"));
+		if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+		return raw as Record<string, LocalAgentOverride>;
+	} catch {
+		return {};
+	}
+}
+
+function applyLocalOverride(agent: AgentConfig, override?: LocalAgentOverride): AgentConfig {
+	if (!override || typeof override !== "object" || Array.isArray(override)) return agent;
+
+	const model = typeof override.model === "string" && override.model.trim() ? override.model.trim() : agent.model;
+	const thinking = parseThinking(override.thinking) ?? agent.thinking;
+	const maxOutputBytes = parsePositiveInt(override.maxOutputBytes) ?? agent.maxOutputBytes;
+	const overrideEnv = parseEnv(override.env);
+	const env = overrideEnv ? { ...agent.env, ...overrideEnv } : agent.env;
+
+	return { ...agent, model, thinking, maxOutputBytes, env };
+}
+
 export function discoverAgents(cwd: string, scope: AgentScope): AgentDiscoveryResult {
-	const userDir = path.join(getAgentDir(), "agents");
+	const agentDir = getAgentDir();
+	const userDir = path.join(agentDir, "agents");
 	const projectAgentsDir = findNearestProjectAgentsDir(cwd);
+	const localOverrides = loadLocalOverrides(agentDir);
+	const wildcardOverride = localOverrides["*"];
 
 	const userAgents = scope === "project" ? [] : loadAgentsFromDir(userDir, "user");
 	const projectAgents = scope === "user" || !projectAgentsDir ? [] : loadAgentsFromDir(projectAgentsDir, "project");
@@ -143,7 +216,11 @@ export function discoverAgents(cwd: string, scope: AgentScope): AgentDiscoveryRe
 		for (const agent of projectAgents) agentMap.set(agent.name, agent);
 	}
 
-	return { agents: Array.from(agentMap.values()), projectAgentsDir };
+	const agents = Array.from(agentMap.values()).map((agent) =>
+		applyLocalOverride(applyLocalOverride(agent, wildcardOverride), localOverrides[agent.name]),
+	);
+
+	return { agents, projectAgentsDir };
 }
 
 export function formatAgentList(agents: AgentConfig[], maxItems: number): { text: string; remaining: number } {

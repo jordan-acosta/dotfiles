@@ -3,6 +3,7 @@
     quotepath = false
     whitespace =fix,-indent-with-non-tab,trailing-space,cr-at-eol
     editor = vim
+    hooksPath = ~/.config/git/hooks
 
 # networking
 [http]

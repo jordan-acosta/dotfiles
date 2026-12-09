@@ -27,14 +27,17 @@ import {
 	getMarkdownTheme,
 	withFileMutationQueue,
 } from "@earendil-works/pi-coding-agent";
-import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
+import { Container, Markdown, matchesKey, Spacer, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { type AgentConfig, type AgentScope, discoverAgents } from "./agents.ts";
+import { formatCostBreakdown, summarizeSessionCost } from "./cost.ts";
 
 const MAX_PARALLEL_TASKS = 8;
 const MAX_CONCURRENCY = 4;
+const MAX_SUBAGENT_DEPTH = 2;
+const SUBAGENT_DEPTH_ENV = "PI_SUBAGENT_DEPTH";
 const COLLAPSED_ITEM_COUNT = 10;
-const PER_TASK_OUTPUT_CAP = 50 * 1024;
+const DEFAULT_OUTPUT_CAP = 50 * 1024;
 const SETTLED_EXIT_GRACE_MS = 5000;
 const EXIT_DRAIN_GRACE_MS = 1000;
 
@@ -158,6 +161,7 @@ interface SingleResult {
 	stopReason?: string;
 	errorMessage?: string;
 	step?: number;
+	outputCap?: number;
 }
 
 interface SubagentDetails {
@@ -193,12 +197,17 @@ function getResultOutput(result: SingleResult): string {
 	return getFinalOutput(result.messages) || "(no output)";
 }
 
-function truncateParallelOutput(output: string): string {
+/**
+ * Cap what a subagent hands back to the parent's context. Chain steps still
+ * pass full output to each other through `{previous}`.
+ */
+function truncateOutput(output: string, result: SingleResult): string {
+	const cap = result.outputCap ?? DEFAULT_OUTPUT_CAP;
 	const byteLength = Buffer.byteLength(output, "utf8");
-	if (byteLength <= PER_TASK_OUTPUT_CAP) return output;
+	if (byteLength <= cap) return output;
 
-	let truncated = output.slice(0, PER_TASK_OUTPUT_CAP);
-	while (Buffer.byteLength(truncated, "utf8") > PER_TASK_OUTPUT_CAP) {
+	let truncated = output.slice(0, cap);
+	while (Buffer.byteLength(truncated, "utf8") > cap) {
 		truncated = truncated.slice(0, -1);
 	}
 	return `${truncated}\n\n[Output truncated: ${byteLength - Buffer.byteLength(truncated, "utf8")} bytes omitted. Full output preserved in tool details.]`;
@@ -304,9 +313,8 @@ async function runSingleAgent(
 	const inheritsDispatchConfig = !agent.model;
 	const model = agent.model ?? dispatchDefaults.model;
 	if (model) args.push("--model", model);
-	if (inheritsDispatchConfig && dispatchDefaults.thinkingLevel) {
-		args.push("--thinking", dispatchDefaults.thinkingLevel);
-	}
+	const thinking = agent.thinking ?? (inheritsDispatchConfig ? dispatchDefaults.thinkingLevel : undefined);
+	if (thinking) args.push("--thinking", thinking);
 	if (agent.tools && agent.tools.length > 0) args.push("--tools", agent.tools.join(","));
 
 	let tmpPromptDir: string | null = null;
@@ -322,6 +330,7 @@ async function runSingleAgent(
 		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 },
 		model,
 		step,
+		outputCap: agent.maxOutputBytes,
 	};
 
 	const emitUpdate = () => {
@@ -346,8 +355,15 @@ async function runSingleAgent(
 
 		const exitCode = await new Promise<number>((resolve) => {
 			const invocation = getPiInvocation(args);
+			const currentDepth = Number.parseInt(process.env[SUBAGENT_DEPTH_ENV] ?? "0", 10) || 0;
+			const childEnv: NodeJS.ProcessEnv = {
+				...process.env,
+				...agent.env,
+				[SUBAGENT_DEPTH_ENV]: String(currentDepth + 1),
+			};
 			const proc = spawn(invocation.command, invocation.args, {
 				cwd: cwd ?? defaultCwd,
+				env: childEnv,
 				shell: false,
 				stdio: ["ignore", "pipe", "pipe"],
 			});
@@ -518,6 +534,7 @@ export default function (pi: ExtensionAPI) {
 		parameters: SubagentParams,
 
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {
+			const currentDepth = Number.parseInt(process.env[SUBAGENT_DEPTH_ENV] ?? "0", 10) || 0;
 			const agentScope: AgentScope = params.agentScope ?? "user";
 			const dispatchDefaults: DispatchDefaults = {
 				model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined,
@@ -540,6 +557,19 @@ export default function (pi: ExtensionAPI) {
 					projectAgentsDir: discovery.projectAgentsDir,
 					results,
 				});
+
+			if (currentDepth >= MAX_SUBAGENT_DEPTH) {
+				return {
+					content: [
+						{
+							type: "text",
+							text: `Subagent nesting limit reached (max depth ${MAX_SUBAGENT_DEPTH}). Complete the remaining work directly instead of delegating further.`,
+						},
+					],
+					details: makeDetails(hasChain ? "chain" : hasTasks ? "parallel" : "single")([]),
+					isError: true,
+				};
+			}
 
 			if (modeCount !== 1) {
 				const available = agents.map((a) => `${a.name} (${a.source})`).join(", ") || "none";
@@ -623,7 +653,7 @@ export default function (pi: ExtensionAPI) {
 
 					const isError = isFailedResult(result);
 					if (isError) {
-						const errorMsg = getResultOutput(result);
+						const errorMsg = truncateOutput(getResultOutput(result), result);
 						return {
 							content: [{ type: "text", text: `Chain stopped at step ${i + 1} (${step.agent}): ${errorMsg}` }],
 							details: makeDetails("chain")(results),
@@ -632,8 +662,9 @@ export default function (pi: ExtensionAPI) {
 					}
 					previousOutput = getFinalOutput(result.messages);
 				}
+				const lastResult = results[results.length - 1];
 				return {
-					content: [{ type: "text", text: getFinalOutput(results[results.length - 1].messages) || "(no output)" }],
+					content: [{ type: "text", text: truncateOutput(getFinalOutput(lastResult.messages) || "(no output)", lastResult) }],
 					details: makeDetails("chain")(results),
 				};
 			}
@@ -705,7 +736,7 @@ export default function (pi: ExtensionAPI) {
 
 				const successCount = results.filter((r) => !isFailedResult(r)).length;
 				const summaries = results.map((r) => {
-					const output = truncateParallelOutput(getResultOutput(r));
+					const output = truncateOutput(getResultOutput(r), r);
 					const status = isFailedResult(r)
 						? `failed${r.stopReason && r.stopReason !== "end" ? ` (${r.stopReason})` : ""}`
 						: "completed";
@@ -737,7 +768,7 @@ export default function (pi: ExtensionAPI) {
 				);
 				const isError = isFailedResult(result);
 				if (isError) {
-					const errorMsg = getResultOutput(result);
+					const errorMsg = truncateOutput(getResultOutput(result), result);
 					return {
 						content: [{ type: "text", text: `Agent ${result.stopReason || "failed"}: ${errorMsg}` }],
 						details: makeDetails("single")([result]),
@@ -745,7 +776,7 @@ export default function (pi: ExtensionAPI) {
 					};
 				}
 				return {
-					content: [{ type: "text", text: getFinalOutput(result.messages) || "(no output)" }],
+					content: [{ type: "text", text: truncateOutput(getFinalOutput(result.messages) || "(no output)", result) }],
 					details: makeDetails("single")([result]),
 				};
 			}
@@ -1070,6 +1101,46 @@ export default function (pi: ExtensionAPI) {
 
 			const text = result.content[0];
 			return new Text(text?.type === "text" ? text.text : "(no output)", 0, 0);
+		},
+	});
+
+	pi.registerCommand("cost", {
+		description: "Show session cost breakdown by agent and model",
+		handler: async (_args, ctx) => {
+			const text = formatCostBreakdown(summarizeSessionCost(ctx.sessionManager.getBranch()));
+
+			if (ctx.hasUI) {
+				await ctx.ui.custom<void>((_tui, theme, _keybindings, done) => {
+					const lines = [
+						theme.fg("accent", theme.bold("Session Cost Breakdown")),
+						"",
+						...text.split("\n"),
+						"",
+						theme.fg("dim", "Press Enter, Esc, or q to close"),
+					];
+
+					return {
+						render(width: number): string[] {
+							return lines.map((line) => truncateToWidth(line, width));
+						},
+						handleInput(data: string): void {
+							if (
+								matchesKey(data, "enter") ||
+								matchesKey(data, "return") ||
+								matchesKey(data, "escape") ||
+								matchesKey(data, "ctrl+c") ||
+								data === "q" ||
+								data === "Q"
+							) {
+								done(undefined);
+							}
+						},
+						invalidate(): void {},
+					};
+				});
+			} else {
+				ctx.ui.notify(text, "info");
+			}
 		},
 	});
 }

@@ -133,6 +133,7 @@ export NVM_DIR="$HOME/.nvm"
 
 # golang
 PATH="$PATH:/usr/local/go/bin"
+PATH="$PATH:$(go env GOPATH)/bin"
 
 # make sure gpg works
 export GPG_TTY=$(tty)
