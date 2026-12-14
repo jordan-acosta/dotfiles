@@ -344,7 +344,10 @@ async function runSingleAgent(
 
 	try {
 		if (agent.systemPrompt.trim()) {
-			const tmp = await writePromptToTempFile(agent.name, agent.systemPrompt);
+			// With --tools plus --append-system-prompt, pi-cursor-sdk drops the user message,
+			// so the subagent sees an empty request. Repeat the task in the system prompt.
+			const promptWithTask = `${agent.systemPrompt}\n\n## Your task\n\n${task}\n`;
+			const tmp = await writePromptToTempFile(agent.name, promptWithTask);
 			tmpPromptDir = tmp.dir;
 			tmpPromptPath = tmp.filePath;
 			args.push("--append-system-prompt", tmpPromptPath);
