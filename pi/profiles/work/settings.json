@@ -1,0 +1,39 @@
+{
+  "$schema": "https://pi.dev/schemas/settings.schema.json",
+  "lastChangelogVersion": "1.6.0",
+  "defaultProvider": "cursor",
+  "defaultModel": "sonnet-5@300k",
+  "packages": [
+    "npm:pi-powerline-footer",
+    "npm:pi-vim",
+    "npm:pi-lsp-extension",
+    "npm:pi-memory",
+    "npm:@narumitw/pi-analytics",
+    "npm:pi-cursor-sdk"
+  ],
+  "powerline": {
+    "preset": "default",
+    "cost": {
+      "subscriptionDisplay": "reported-cost"
+    },
+    "layout": {
+      "left": [
+        "model",
+        "thinking",
+        "shell_mode",
+        "path",
+        "git",
+        "queue",
+        "context_pct",
+        "cache_read",
+        "token_in",
+        "token_out",
+        "cost"
+      ],
+      "right": [],
+      "secondary": [
+        "extension_statuses"
+      ]
+    }
+  }
+}
