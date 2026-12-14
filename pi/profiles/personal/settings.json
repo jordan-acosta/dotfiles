@@ -1,0 +1,44 @@
+{
+  "$schema": "https://pi.dev/schemas/settings.schema.json",
+  "lastChangelogVersion": "1.6.0",
+  "defaultProvider": "radius",
+  "defaultModel": "default",
+  "packages": [
+    "npm:pi-powerline-footer",
+    "npm:pi-vim",
+    "npm:pi-lsp-extension",
+    "npm:pi-memory",
+    "npm:@narumitw/pi-analytics"
+  ],
+  "extensionChangelogVersions": {
+    "{\"source\":\"npm:pi-powerline-footer\",\"scope\":\"user\"}": "0.22.0",
+    "{\"source\":\"npm:pi-lsp-extension\",\"scope\":\"user\"}": "1.4.0",
+    "{\"source\":\"npm:pi-memory\",\"scope\":\"user\"}": "0.4.2",
+    "{\"source\":\"npm:@narumitw/pi-analytics\",\"scope\":\"user\"}": "0.50.9"
+  },
+  "powerline": {
+    "preset": "default",
+    "cost": {
+      "subscriptionDisplay": "reported-cost"
+    },
+    "layout": {
+      "left": [
+        "model",
+        "thinking",
+        "shell_mode",
+        "path",
+        "git",
+        "queue",
+        "context_pct",
+        "cache_read",
+        "token_in",
+        "token_out",
+        "cost"
+      ],
+      "right": [],
+      "secondary": [
+        "extension_statuses"
+      ]
+    }
+  }
+}

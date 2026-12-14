@@ -1,0 +1,4 @@
+# Work-only Pi packages.
+npm:pi-cursor-sdk
+
+# Add additional work-specific packages below.
