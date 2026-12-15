@@ -1,75 +1,114 @@
 # pi
 
-Shared Pi configuration and per-profile overrides for [pi](https://github.com/earendil-works/pi).
+Shared Pi configuration for [pi](https://github.com/earendil-works/pi).
 
 | Path | What it is |
 | --- | --- |
-| `shared/AGENTS.md` | Global instructions loaded in every pi session, such as the PR description format. Claude Code imports it from `~/.claude/CLAUDE.md` with `@~/.pi/agent/AGENTS.md`. |
-| `shared/extensions/subagent/` | Subagent extension. Adds a `subagent` tool that runs agents in separate `pi` processes, each with its own context. Copied from pi's bundled example (`examples/extensions/subagent/` in pi 1.4.0), with a fix for subagents that never return; see [NOTES.md](shared/extensions/subagent/NOTES.md). |
-| `shared/agents/coder.md` | Portable coder agent for the subagent tool. It inherits the parent session's model and thinking level. |
-| `shared/packages.txt` | Third-party packages installed into every profile. |
-| `profiles/personal/` | Personal settings, MCP servers and personal-only packages. |
-| `profiles/work/` | Work settings, MCP servers, work-only packages, and a work-specific `coder` override pinned to `cursor/sonnet-5@300k:low`. |
+| `AGENTS.md` | Global instructions loaded in every pi session, such as the PR description format. Claude Code imports it from `~/.claude/CLAUDE.md` with `@~/.pi/agent/AGENTS.md`. |
+| `extensions/subagent/` | Subagent extension. Adds a `subagent` tool that runs agents in separate `pi` processes, each with its own context. Copied from pi's bundled example (`examples/extensions/subagent/` in pi 1.4.0), with a fix for subagents that never return. See [NOTES.md](extensions/subagent/NOTES.md). |
+| `settings.json` | User settings, package declarations, and the default model. |
+| `mcp.json` | MCP servers available in every project. |
 
-## Profiles
+## One agent directory
 
-Pi has no built-in profile switch, so this repo uses `PI_CODING_AGENT_DIR`:
+Every machine uses the default agent directory, `~/.pi/agent`. There are no profiles and no `PI_CODING_AGENT_DIR` override.
 
-- Personal uses the default `~/.pi/agent`.
-- Work uses `~/.pi/work`.
+Run `./install.sh` on each machine. The installer links the repo resources into the agent directory and backs up existing non-symlink copies to `~/dotfiles-backup/pi`.
 
-On the personal machine, no environment is needed:
+Only these resources are linked. The agent directory also holds machine-local data that does not belong in this repo, including `auth.json`, `models.json`, `models-store.json`, `mcp-adapter.json`, `subagents.local.json`, sessions, and the npm cache.
 
-```sh
-./install.sh
-```
+## Cursor on the work machine
 
-On the work machine, put this in the machine-local shell config, such as `~/.zshrc.local`:
+Cursor is the one machine-specific behavior. Keep the common settings on Radius and put the work setup in the machine-local shell config, such as `~/.zshrc.local`:
 
 ```sh
-export PI_PROFILE=work
-export PI_CODING_AGENT_DIR="$HOME/.pi/work"
+export PI_CURSOR_NATIVE_TOOLS=0
+export PI_CURSOR_EXPOSE_BUILTIN_TOOLS=1
+export PI_CURSOR_SETTING_SOURCES=none
+alias pi='command pi --model cursor/sonnet-5@300k'
 ```
 
-Then run:
+Authenticate once in pi, either through `/login` with a Cursor SDK API key or by exporting `CURSOR_API_KEY`. The key is stored in `~/.pi/agent/auth.json`, which is machine-local.
 
-```sh
-./install.sh
+The alias sets the model for every session started from that shell, including `/new`, `/fork`, and resumed sessions. A launch that bypasses the shell config, such as an editor or a script, starts on the Radius default.
+
+`npm:pi-cursor-sdk` is declared in the package list so every pi process loads it. A subagent runs its own `pi` process, and the subagent extension forwards `--model` but not CLI `-e` package flags. Loading Cursor only through an alias would leave subagents without the provider.
+
+### Restricting pi-cursor-sdk tools
+
+`PI_CURSOR_NATIVE_TOOLS=0`, `PI_CURSOR_EXPOSE_BUILTIN_TOOLS=1`, and `PI_CURSOR_SETTING_SOURCES=none` restrict Cursor to pi's configured MCP servers and pi's own builtins. They exclude Cursor's native host tools and Cursor-configured MCP from `~/.cursor/mcp.json`.
+
+The environment variables in `~/.zshrc.local` apply to the top-level session and are inherited by subagent processes. To set them for subagents independently, put them under the `"*"` entry in `~/.pi/agent/subagents.local.json`.
+
+This requires `pi-cursor-sdk` 0.5.4 or later. Cloud runtime rejects this opt-out, and it only restricts tools, it is not a sandbox. An exposed pi or MCP tool can still run arbitrary shell, file, or network work.
+
+## Subagents
+
+Subagent configuration is machine-local. The extension reads `~/.pi/agent/subagents.local.json` on every agent discovery, and the installer does not link that file.
+
+Use it for per-agent model and thinking pins, or for environment variables that should apply to every subagent:
+
+```json
+{
+  "*": {
+    "thinking": "low",
+    "env": {
+      "PI_CURSOR_NATIVE_TOOLS": "0",
+      "PI_CURSOR_EXPOSE_BUILTIN_TOOLS": "1"
+    }
+  },
+  "orchestrator": { "model": "cursor/claude-opus-5-5@300k" },
+  "worker": { "model": "cursor/claude-haiku-5-5@300k" }
+}
 ```
 
-If `PI_PROFILE` is omitted, it defaults to `personal`. If `PI_CODING_AGENT_DIR` is set, it overrides the default profile directory.
-
-The main installer links the shared resources plus the selected profile's `settings.json`, `mcp.json`, and any profile-specific `agents/` or `extensions/`. It backs up existing non-symlink copies to `~/dotfiles-backup/pi`. Then it installs the packages listed in `shared/packages.txt` and the selected profile's `packages.txt`.
-
-Set `PI_SKIP_PACKAGE_INSTALL=1` to link resources without installing packages. If `pi` is not on `PATH`, package installation is skipped.
-
-Only those entries are linked. The agent directory also holds sessions, auth, model state and other machine-local data, which don't belong in this repo.
+An agent file that omits `model` inherits the parent session's model and thinking level. An agent that sets `model`, or a `subagents.local.json` override that sets it, uses that model instead.
 
 ## Settings and MCP
 
-Each profile's `settings.json` and `mcp.json` are symlinked into its agent directory. Pi may update `settings.json` when it installs packages or records the last changelog version, so commit those changes if you want them shared.
+`settings.json` and `mcp.json` are symlinked into `~/.pi/agent`. Pi may update `settings.json` when it installs packages or records the last changelog version, so commit those changes if you want them shared.
 
-Both profiles configure `powerline.layout` to include `token_in` and `token_out`, and `cost.subscriptionDisplay: "reported-cost"` so the footer shows dollar cost when available instead of just `(sub)`.
+The settings file configures `powerline.layout` to include `token_in` and `token_out`, and `cost.subscriptionDisplay: "reported-cost"` so the footer shows dollar cost when available instead of just `(sub)`.
 
-The `packages.txt` manifests list what the installer adds. To uninstall a package, run `pi remove` and delete its line from the manifest so the installer does not add it back.
+The settings disable Pi's built-in MCP with `-builtin:mcp` because `pi-mcp-adapter` replaces it. Installing the adapter also turns the built-in off in Pi's settings.
+
+### Machine-local MCP servers
+
+`mcp.json` holds servers every machine should have. Put servers that belong on one machine in `~/.pi/agent/mcp-adapter.json`, which the installer does not link:
+
+```json
+{
+  "mcpServers": {
+    "notion": { "url": "https://mcp.notion.com/mcp" }
+  },
+  "settings": {
+    "approveTools": "destructive"
+  }
+}
+```
+
+`pi-mcp-adapter` merges `mcpServers` from its own config with Pi's `mcp.json`, so the Radius server from the repo file and a machine-local Notion server both load.
+
+Do not use `~/.config/mcp/mcp.json` for this in this repo. `install.sh` links `~/.config` to `config/` in the dotfiles repository, so the file would sit inside the repo working tree even though `config/*` is ignored by git. Keep machine-specific MCP servers in `~/.pi/agent/mcp-adapter.json` instead.
 
 ## Adding packages
 
-Add packages used everywhere to `shared/packages.txt`. Add work-only or personal-only packages to the matching `profiles/<name>/packages.txt`, then rerun `./install.sh` or install them directly:
+The `packages` array in `settings.json` is the single source of truth. Pi installs any declared package that is missing when it starts.
+
+Install and remove packages with the normal commands:
 
 ```sh
-PI_CODING_AGENT_DIR="$HOME/.pi/work" pi install npm:example
+pi install npm:example
+pi remove npm:example
 ```
 
-Comments and blank lines in `packages.txt` are ignored.
+Commit the resulting `settings.json` change so every machine gets it.
 
-Keep `pi-powerline-footer` before `pi-vim` in the package lists. Both install custom editors, and the last one loaded wins. With powerline first, pi-vim gets the editor and powerline still renders its footer; powerline's editor-level features such as bash mode and stash do not compose with Vim mode.
+Keep `pi-powerline-footer` before `pi-vim` in the `packages` array. Both install custom editors, and the last one loaded wins. With powerline first, pi-vim gets the editor and powerline still renders its footer. Powerline's editor-level features such as bash mode and stash do not compose with Vim mode.
 
 ## Adding agents or extensions
 
-Add shared agents under `shared/agents/` and shared extensions under `shared/extensions/`. Add profile-specific versions under `profiles/<name>/agents/` or `profiles/<name>/extensions/`; these are linked after the shared resources, so a profile file with the same name overrides the shared one.
-
-For a new shared agent, add its path to `pi_links` in the main `install.sh`. Profile-specific agents and extensions are discovered automatically by the installer.
+Add agents under `agents/` and extensions under `extensions/`. Add each new path to `pi_links` in `install.sh` so the installer links it into the agent directory.
 
 Agent frontmatter:
 
@@ -83,7 +122,7 @@ model: cursor/sonnet-5@300k:low
 System prompt.
 ```
 
-The `:low` suffix on `model` sets the thinking level; agent files have no separate thinking field. Optional `tools` limits the subagent's tools, and an optional `env` map sets environment variables for its `pi` process (see `profiles/work/agents/coder.md`). Omitting `model` makes the subagent inherit the parent session's model. Pi rereads agent files on every call, so no reload is needed after editing one.
+The `:low` suffix on `model` sets the thinking level. Agent files have no separate thinking field. Optional `tools` limits the subagent's tools, and an optional `env` map sets environment variables for its `pi` process. Omitting `model` makes the subagent inherit the parent session's model. Pi rereads agent files on every call, so no reload is needed after editing one.
 
 ## Checking which model a subagent used
 
