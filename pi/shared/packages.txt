@@ -1,7 +1,0 @@
-# Third-party Pi packages installed into every profile.
-# Keep powerline before pi-vim: pi-vim must install the editor last.
-npm:pi-powerline-footer
-npm:pi-vim
-npm:pi-lsp-extension
-npm:pi-memory
-npm:@narumitw/pi-analytics
